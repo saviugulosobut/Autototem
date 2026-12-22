@@ -11,10 +11,6 @@ public class Config {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path PATH = FabricLoader.getInstance().getConfigDir().resolve("madrugachan.json");
 
-    public boolean enabled = true;
-    public boolean emptyOnly = false;
-    public int delayTicks = 1;
-    public boolean allowInScreens = false;
     public boolean showHud = true;
     public int hudX = 6;
     public int hudY = 6;

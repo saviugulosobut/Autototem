@@ -16,6 +16,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.network.packet.c2s.play.ClickSlotC2SPacket;
 import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
@@ -25,65 +26,56 @@ public class MadrugachanClient implements ClientModInitializer {
 
     public static final Config CONFIG = Config.load();
 
-    private static KeyBinding toggleKey;
     private static KeyBinding resyncKey;
 
-    private int cooldown;
     private int lastTotemCount = -1;
 
     @Override
     public void onInitializeClient() {
-        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.madrugachan.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_T, "category.madrugachan"));
         resyncKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.madrugachan.resync", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_R, "category.madrugachan"));
 
-        ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
+        // Inicio e fim do tick, para repor o quanto antes.
+        ClientTickEvents.START_CLIENT_TICK.register(this::refill);
+        ClientTickEvents.END_CLIENT_TICK.register(this::onEndTick);
         HudRenderCallback.EVENT.register(this::renderHud);
     }
 
-    private void onTick(MinecraftClient mc) {
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
-
-        while (toggleKey.wasPressed()) {
-            CONFIG.enabled = !CONFIG.enabled;
-            CONFIG.save();
-            chat(mc, "[Madrugachan] " + (CONFIG.enabled ? "ligado" : "desligado"),
-                    CONFIG.enabled ? Formatting.GREEN : Formatting.RED);
+    private void onEndTick(MinecraftClient mc) {
+        if (mc.player == null) {
+            lastTotemCount = -1;
+            return;
         }
+
         while (resyncKey.wasPressed()) {
             resync(mc);
             chat(mc, "[Madrugachan] resync enviado", Formatting.YELLOW);
         }
 
-        if (!CONFIG.enabled) return;
-
-        PlayerEntity player = mc.player;
+        refill(mc);
 
         if (CONFIG.warnWhenEmpty) {
-            int c = countTotems(player);
+            int c = countTotems(mc.player);
             if (c == 0 && lastTotemCount > 0) {
                 chat(mc, "[Madrugachan] ACABARAM OS TOTENS", Formatting.RED);
             }
             lastTotemCount = c;
         }
+    }
 
-        if (cooldown > 0) { cooldown--; return; }
-        if (mc.currentScreen != null && !CONFIG.allowInScreens) return;
+    private void refill(MinecraftClient mc) {
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        PlayerEntity player = mc.player;
+        if (player.isSpectator() || isTotem(player.getOffHandStack())) return;
 
         ScreenHandler handler = player.currentScreenHandler;
-        if (handler != player.playerScreenHandler) return;
-        if (!handler.getCursorStack().isEmpty()) return;
-
-        ItemStack offhand = player.getOffHandStack();
-        if (isTotem(offhand)) return;
-        if (CONFIG.emptyOnly && !offhand.isEmpty()) return;
-
-        int slot = findTotemSlot(player);
-        if (slot < 0) return;
-
-        mc.interactionManager.clickSlot(handler.syncId, slot, 40, SlotActionType.SWAP, player);
-        cooldown = CONFIG.delayTicks;
+        int slot = findTotemSlot(player, handler);
+        if (slot >= 0) {
+            mc.interactionManager.clickSlot(handler.syncId, slot, 40, SlotActionType.SWAP, player);
+        } else if (handler == player.playerScreenHandler && isTotem(handler.getCursorStack())) {
+            // Totem preso no cursor: coloca direto na offhand (slot 45).
+            mc.interactionManager.clickSlot(handler.syncId, 45, 0, SlotActionType.PICKUP, player);
+        }
     }
 
     private void renderHud(DrawContext ctx, RenderTickCounter counter) {
@@ -91,8 +83,8 @@ public class MadrugachanClient implements ClientModInitializer {
         if (!CONFIG.showHud || mc.player == null || mc.options.hudHidden) return;
 
         int count = countTotems(mc.player);
-        Text line = Text.literal("Madrugachan " + (CONFIG.enabled ? "ON" : "OFF") + "  totens: " + count)
-                .formatted(CONFIG.enabled ? (count == 0 ? Formatting.GOLD : Formatting.GREEN) : Formatting.RED);
+        Text line = Text.literal("Madrugachan  totens: " + count)
+                .formatted(count <= 1 ? Formatting.RED : Formatting.GREEN);
         ctx.drawText(mc.textRenderer, line, CONFIG.hudX, CONFIG.hudY, 0xFFFFFFFF, true);
     }
 
@@ -101,12 +93,15 @@ public class MadrugachanClient implements ClientModInitializer {
         mc.player.sendMessage(Text.literal(msg).formatted(fmt), true);
     }
 
-    /** Slot -999 com PICKUP faz o servidor reenviar o inventario inteiro. */
+    /**
+     * Revisao -1 nunca bate com a do servidor, entao ele reenvia o inventario.
+     * THROW no slot -999 nao move nem dropa nada.
+     */
     public static void resync(MinecraftClient mc) {
         if (mc.player == null || mc.getNetworkHandler() == null) return;
         ScreenHandler h = mc.player.currentScreenHandler;
         mc.getNetworkHandler().sendPacket(new ClickSlotC2SPacket(
-                h.syncId, h.getRevision(), -999, 0, SlotActionType.PICKUP,
+                h.syncId, -1, -999, 0, SlotActionType.THROW,
                 ItemStack.EMPTY, Int2ObjectMaps.emptyMap()));
     }
 
@@ -114,18 +109,27 @@ public class MadrugachanClient implements ClientModInitializer {
         return stack.isOf(Items.TOTEM_OF_UNDYING);
     }
 
+    /** Conta inventario, hotbar e offhand (indice 40). */
     public static int countTotems(PlayerEntity player) {
         PlayerInventory inv = player.getInventory();
         int count = 0;
-        for (int i = 0; i < 36; i++) if (isTotem(inv.getStack(i))) count++;
+        for (int i = 0; i < inv.size(); i++) if (isTotem(inv.getStack(i))) count += inv.getStack(i).getCount();
         return count;
     }
 
-    /** Procura na main inventory primeiro (9-35) e so depois na hotbar (0-8). */
-    private static int findTotemSlot(PlayerEntity player) {
+    /** Inventario principal, depois hotbar, depois a grade 2x2 de craft. */
+    private static int findTotemSlot(PlayerEntity player, ScreenHandler handler) {
         PlayerInventory inv = player.getInventory();
-        for (int i = 9; i < 36; i++) if (isTotem(inv.getStack(i))) return i;
-        for (int i = 0; i < 9; i++) if (isTotem(inv.getStack(i))) return 36 + i;
+        int hotbar = -1;
+        for (Slot s : handler.slots) {
+            if (s.inventory != inv || s.getIndex() >= 36 || !isTotem(s.getStack())) continue;
+            if (s.getIndex() >= 9) return s.id;
+            if (hotbar < 0) hotbar = s.id;
+        }
+        if (hotbar >= 0) return hotbar;
+        if (handler == player.playerScreenHandler) {
+            for (int i = 1; i <= 4; i++) if (isTotem(handler.getSlot(i).getStack())) return i;
+        }
         return -1;
     }
 }
