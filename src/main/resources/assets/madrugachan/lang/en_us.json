@@ -1,4 +1,5 @@
 {
   "key.madrugachan.resync": "Force Inventory Resync",
+  "key.madrugachan.antilag": "Apply anti-lag",
   "category.madrugachan": "Madrugachan"
 }

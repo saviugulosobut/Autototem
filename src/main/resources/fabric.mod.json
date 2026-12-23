@@ -9,7 +9,7 @@
   "icon": "assets/madrugachan/lang/icon.png",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.madrugachan.MadrugachanClient"]
+    "client": ["com.madrugachan.MadrugachanClient", "com.madrugachan.AntiLag"]
   },
   "depends": {
     "fabricloader": ">=0.16.0",
