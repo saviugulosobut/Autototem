@@ -6,7 +6,7 @@
   "description": "Mantem um totem na offhand automaticamente.",
   "authors": ["madrugachan"],
   "license": "MIT",
-  "icon": "assets/madrugachan/icon.png",
+  "icon": "assets/madrugachan/lang/icon.png",
   "environment": "client",
   "entrypoints": {
     "client": ["com.madrugachan.MadrugachanClient"]
